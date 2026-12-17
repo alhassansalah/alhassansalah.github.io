@@ -203,136 +203,98 @@
   }
 
 
-  /* pixel portrait: pixels fly in and build the face, then the sharp photo fades in on top.
-     The mouse opens a pixel lens on the photo; a click, a tap, or every few seconds the photo
-     breaks back into pixels that scatter and gather again. */
-  function pixelPortrait() {
-    const fg = $('.me .card.fg'); if (!fg || fg.dataset.px) return;
-    const img = $('img.pic', fg); if (!img) return;
-    fg.dataset.px = '1';
-    const ph = $('.ph', fg) || fg;
-    const cv = document.createElement('canvas');
-    cv.className = 'px'; cv.setAttribute('aria-hidden', 'true');
-    ph.insertBefore(cv, ph.firstChild);
-    const ctx = cv.getContext('2d');
-    const dpr = Math.min(2, devicePixelRatio || 1);
-    let W = 0, H = 0, cell = 5, n = 0, maxDl = 1;
-    let tx, ty, x, y, vx, vy, dl, groups = [];
-    let mode = 'form', modeAt = performance.now(), running = true, sharp = false;
-    const mouse = { x: -1e4, y: -1e4 }, lens = { r: 0 };
+  /* process portrait: the photo is designed live, the way a product is.
+     01 Sketch -> 02 Structure -> 03 Final, each stage drawn in by a scan line inside a design-tool selection frame.
+     On the final photo the mouse becomes a lens that shows the structure underneath; the size badge turns into
+     live X/Y coordinates. Tapping the photo replays the build; the switcher jumps to any stage. */
+  function processPortrait() {
+    const fg = $('.me .card.fg'); if (!fg || fg.dataset.pp) return;
+    fg.dataset.pp = '1';
+    const L = [$('.st-sketch', fg), $('.st-lines', fg), $('img.pic', fg)];
+    if (L.some(x => !x)) return;
+    const btns = $$('.steps button', fg), bar = $('.steps-bar', fg), scan = $('.scan', fg), size = { textContent: '' }, lens = $('.lens', fg);
+    const SHOW = 'inset(0% 0% 0% 0%)', HIDE = 'inset(0% 0% 100% 0%)';
+    const vis = [false, false, false];
+    let stage = -1, tl = null, timers = [], hovering = false, inView = true;
 
-    const build = fromCloud => {
-      W = fg.offsetWidth; H = fg.offsetHeight; if (!W || !H) return false;
-      cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      cell = Math.max(3, Math.round(W / 120));
-      const cols = Math.ceil(W / cell), rows = Math.ceil(H / cell);
-      const o = document.createElement('canvas'); o.width = cols; o.height = rows;
-      const oc = o.getContext('2d'); oc.drawImage(img, 0, 0, cols, rows);
-      const d = oc.getImageData(0, 0, cols, rows).data;
-      const A = i => d[i * 4 + 3] / 255;
-      const pts = [], byKey = new Map();
-      for (let r = 0; r < rows; r++) for (let q = 0; q < cols; q++) {
-        const i = r * cols + q, a = A(i); if (a < 0.55) continue;
-        /* true colour of the photo, rounded a little so pixels can be drawn in batches */
-        const R = Math.round(d[i * 4] / a / 6) * 6, G = Math.round(d[i * 4 + 1] / a / 6) * 6, B = Math.round(d[i * 4 + 2] / a / 6) * 6;
-        const key = `rgb(${Math.min(255, R)},${Math.min(255, G)},${Math.min(255, B)})`;
-        if (!byKey.has(key)) byKey.set(key, []);
-        byKey.get(key).push(pts.length);
-        pts.push([q * cell + cell / 2, r * cell + cell / 2]);
-      }
-      n = pts.length;
-      tx = new Float32Array(n); ty = new Float32Array(n); x = new Float32Array(n); y = new Float32Array(n);
-      vx = new Float32Array(n); vy = new Float32Array(n); dl = new Float32Array(n);
-      maxDl = 0;
-      pts.forEach((p, i) => {
-        tx[i] = p[0]; ty[i] = p[1];
-        if (fromCloud) { const ang = Math.random() * 6.283, rad = (0.6 + Math.random()) * Math.max(W, H) * 0.7; x[i] = W / 2 + Math.cos(ang) * rad; y[i] = H * 0.45 + Math.sin(ang) * rad; }
-        else { x[i] = tx[i]; y[i] = ty[i]; }
-        dl[i] = (1 - ty[i] / H) * 0.55 + Math.random() * 0.45; /* build up from the bottom */
-        if (dl[i] > maxDl) maxDl = dl[i];
+    const sizeText = () => Math.round(fg.offsetWidth) + ' × ' + Math.round(fg.offsetHeight);
+    size.textContent = sizeText();
+    addEventListener('resize', () => { if (!hovering) size.textContent = sizeText(); });
+
+    const mark = s => {
+      stage = s; fg.dataset.stage = s;
+      btns.forEach((b, i) => b.setAttribute('aria-pressed', String(i === s)));
+      gsap.to(bar, { xPercent: s * 100, duration: reduce ? 0 : 0.6, ease: 'expo.out' });
+      if (s !== 2) closeLens();
+    };
+
+    /* show stage s: layers above it fold away upward, the stage itself is drawn in by the scan line */
+    const go = s => {
+      if (tl) tl.kill();
+      mark(s);
+      if (reduce) { L.forEach((x, i) => { x.style.clipPath = i <= s ? SHOW : HIDE; vis[i] = i <= s; }); return gsap.timeline(); }
+      tl = gsap.timeline();
+      L.forEach((x, i) => {
+        if (i > s && vis[i]) { tl.to(x, { clipPath: HIDE, duration: 0.55, ease: 'power3.inOut' }, 0); vis[i] = false; }
+        if (i < s && !vis[i]) { gsap.set(x, { clipPath: SHOW }); vis[i] = true; }
       });
-      groups = [...byKey].map(([k, v]) => [k, Uint32Array.from(v)]);
-      return true;
-    };
-
-    const setSharp = on => { if (on === sharp) return; sharp = on; fg.classList.toggle('sharp', on); };
-    const setLens = () => { fg.style.setProperty('--mx', mouse.x + 'px'); fg.style.setProperty('--my', mouse.y + 'px'); fg.style.setProperty('--r', lens.r + 'px'); };
-
-    const draw = () => {
-      ctx.clearRect(0, 0, W, H);
-      const R = Math.max(lens.r, cell * 4), R2 = R * R, far = cell * 3;
-      for (let g = 0; g < groups.length; g++) {
-        ctx.fillStyle = groups[g][0]; const L = groups[g][1];
-        for (let k = 0; k < L.length; k++) {
-          const i = L[k];
-          const ox = x[i] - tx[i], oy = y[i] - ty[i], off = Math.sqrt(ox * ox + oy * oy);
-          const settle = off < 0.6 ? 1 : Math.max(0, 1 - off / far);
-          let s = settle === 1 ? cell + 0.5 : cell * (0.42 + 0.5 * settle);
-          if (lens.r > 1) { const dx = x[i] - mouse.x, dy = y[i] - mouse.y, d2 = dx * dx + dy * dy; if (d2 < R2) s = cell * (0.55 + 0.5 * (Math.sqrt(d2) / R)); }
-          ctx.fillRect(x[i] - s / 2, y[i] - s / 2, s, s);
-        }
+      if (!vis[s]) {
+        vis[s] = true;
+        const at = tl.duration() ? 0.25 : 0, H = fg.offsetHeight;
+        tl.fromTo(L[s], { clipPath: HIDE }, { clipPath: SHOW, duration: 1.15, ease: 'power2.inOut' }, at)
+          .fromTo(scan, { y: 0, opacity: 1 }, { y: H, duration: 1.15, ease: 'power2.inOut' }, at)
+          .to(scan, { opacity: 0, duration: 0.25 }, at + 1.0);
       }
+      return tl;
     };
 
-    const scatter = () => {
-      mode = 'scatter'; modeAt = performance.now(); setSharp(false);
-      const cx = W / 2, cy = H * 0.42;
-      for (let i = 0; i < n; i++) {
-        const dx = tx[i] - cx, dy = ty[i] - cy, d = Math.hypot(dx, dy) || 1, f = 6 + Math.random() * 16;
-        vx[i] += dx / d * f + (Math.random() - 0.5) * 6; vy[i] += dy / d * f + (Math.random() - 0.5) * 6 - 2;
-        dl[i] = Math.random() * 0.5 + (d / Math.max(W, H)) * 0.4;
-      }
-      maxDl = 0.9;
+    const clear = () => { timers.forEach(clearTimeout); timers = []; };
+    const later = (fn, ms) => timers.push(setTimeout(fn, ms));
+    /* the full build: sketch, structure, final; it replays on its own while nobody is touching it */
+    const play = () => {
+      clear();
+      go(0);
+      later(() => go(1), 1700);
+      later(() => { go(2); later(idleReplay, 18000); }, 3400);
     };
-    const form = () => { mode = 'form'; modeAt = performance.now(); };
+    const idleReplay = () => { if (!hovering && inView && stage === 2) play(); else later(idleReplay, 6000); };
 
-    const step = now => {
-      const t = (now - modeAt) / 1000, R = Math.max(lens.r, 1), R2 = R * R;
-      for (let i = 0; i < n; i++) {
-        if (mode === 'form' && t > dl[i]) {
-          vx[i] = (vx[i] + (tx[i] - x[i]) * 0.08) * 0.78; vy[i] = (vy[i] + (ty[i] - y[i]) * 0.08) * 0.78;
-        } else { vx[i] *= 0.955; vy[i] *= 0.955; vy[i] += 0.03; }
-        if (lens.r > 1) {
-          const dx = x[i] - mouse.x, dy = y[i] - mouse.y, d2 = dx * dx + dy * dy;
-          if (d2 < R2 && d2 > 0.01) { const d = Math.sqrt(d2), f = (1 - d / R) * 0.9; vx[i] += dx / d * f; vy[i] += dy / d * f; }
-        }
-        x[i] += vx[i]; y[i] += vy[i];
-      }
-      /* once every pixel is home, the sharp photo takes over */
-      if (mode === 'form' && t > maxDl + 0.7) setSharp(true);
-      if (mode === 'form' && t > 12) scatter();
-      else if (mode === 'scatter' && t > 1.25) form();
-    };
+    btns.forEach(b => b.addEventListener('click', e => {
+      e.stopPropagation(); clear();
+      go(+b.dataset.s);
+      later(() => { if (stage !== 2) go(2); later(idleReplay, 18000); }, 9000);
+    }));
+    fg.addEventListener('click', e => { if (!e.target.closest('.steps')) play(); });
 
-    const loop = now => { requestAnimationFrame(loop); if (!running) return; step(now); draw(); };
+    /* lens + live coordinates (mouse only) */
+    const lensR = { r: 0 };
+    const pic = L[2];
+    const lx = gsap.quickTo(lens, 'x', { duration: 0.35, ease: 'power3' }), ly = gsap.quickTo(lens, 'y', { duration: 0.35, ease: 'power3' });
+    const paint = () => { pic.style.setProperty('--r', lensR.r + 'px'); };
+    function closeLens() { gsap.to(lensR, { r: 0, duration: 0.4, ease: 'power3.in', overwrite: true, onUpdate: paint }); gsap.to(lens, { opacity: 0, scale: 0.3, duration: 0.35, overwrite: 'auto' }); }
+    const openLens = () => { gsap.to(lensR, { r: 90, duration: 0.6, ease: 'expo.out', overwrite: true, onUpdate: paint }); gsap.to(lens, { opacity: 1, scale: 1, duration: 0.5, ease: 'expo.out', overwrite: 'auto' }); };
+    if (fine && !reduce) {
+      fg.addEventListener('pointerenter', () => { hovering = true; if (stage === 2) openLens(); });
+      fg.addEventListener('pointermove', e => {
+        const r = fg.getBoundingClientRect(), x = (e.clientX - r.left) * (fg.offsetWidth / r.width), y = (e.clientY - r.top) * (fg.offsetHeight / r.height);
+        pic.style.setProperty('--mx', x + 'px'); pic.style.setProperty('--my', y + 'px');
+        lx(x); ly(y);
+        size.textContent = 'X ' + Math.round(x) + '  Y ' + Math.round(y);
+        if (stage === 2 && lensR.r < 1 && !gsap.isTweening(lensR)) openLens();
+      });
+      fg.addEventListener('pointerleave', () => { hovering = false; closeLens(); size.textContent = sizeText(); });
+    } else { hovering = false; }
 
-    const start = () => {
-      if (!build(!reduce)) return;
-      fg.classList.add('px-on');
-      if (reduce) { setSharp(true); return; }
-      form(); requestAnimationFrame(loop);
-    };
-    if (img.complete && img.naturalWidth) start(); else img.addEventListener('load', start, { once: true });
-    if (reduce) return;
-
-    const pos = e => { const b = cv.getBoundingClientRect(); mouse.x = (e.clientX - b.left) * (W / b.width); mouse.y = (e.clientY - b.top) * (H / b.height); setLens(); };
-    const open = () => gsap.to(lens, { r: W * 0.17, duration: 0.6, ease: 'expo.out', overwrite: true, onUpdate: setLens });
-    const close = () => gsap.to(lens, { r: 0, duration: 0.45, ease: 'power3.in', overwrite: true, onUpdate: setLens });
-    fg.addEventListener('pointerenter', e => { pos(e); if (e.pointerType === 'mouse') open(); });
-    fg.addEventListener('pointermove', pos);
-    fg.addEventListener('pointerdown', e => { pos(e); if (e.pointerType !== 'mouse') open(); });
-    fg.addEventListener('pointerup', e => { if (e.pointerType !== 'mouse') close(); });
-    fg.addEventListener('pointerleave', close);
-    fg.addEventListener('click', scatter);
-    new IntersectionObserver(es => { running = es[0].isIntersecting; }).observe(fg);
-    let rt; addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(() => { if (fg.offsetWidth !== W) build(false); }, 250); });
+    new IntersectionObserver(es => { inView = es[0].isIntersecting; }).observe(fg);
+    fg.classList.add('ready');
+    if (reduce) go(2); else play();
   }
 
   /* ================= HOME ================= */
   function home(arrived) {
     const intro = $('.intro');
     const heroIn = () => {
-      if (reduce) { orbit(); pixelPortrait(); return; }
+      if (reduce) { orbit(); processPortrait(); return; }
       const name = new SplitText('.hero .display', { type: 'chars', charsClass: 'char' });
       const tl = gsap.timeline();
       tl.from(name.chars, { yPercent: 110, rotate: 6, duration: 1.2, stagger: 0.035 }, 0)
@@ -340,7 +302,7 @@
         .from('.hero .role, .hero .lead, .hero .ctas', { y: 24, opacity: 0, duration: 1, stagger: 0.08 }, 0.45)
         .from('.me .card', { clipPath: 'inset(100% 0 0 0 round 36px)', duration: 1.4, ease: 'expo.inOut' }, 0)
         .from('.me .card.fg img', { scale: 1.2, duration: 1.8 }, 0.2)
-        .add(() => pixelPortrait(), 0.15)
+        .add(() => processPortrait(), 0.15)
         .add(() => orbit(), 0.9)
         .from('.me .tag', { scale: 0.6, opacity: 0, duration: 1, stagger: 0.1, ease: 'back.out(1.6)' }, 0.9);
       $('.hero .display').setAttribute('aria-label', 'Alhassan Salah');
